@@ -28,7 +28,7 @@ REPO_ROOT="$(dirname "${SCRIPT_DIR}")"
 
 # Pinned BuildKit image for reproducible builds across environments
 # Update this digest when upgrading BuildKit (run: docker pull moby/buildkit:buildx-stable-1)
-BUILDKIT_IMAGE="moby/buildkit:buildx-stable-1@sha256:0168606be2315b7c807a03b3d8aa79beefdb31c98740cebdffdfeebf31190c9f"
+BUILDKIT_IMAGE="moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
 
 # Load config from build.env (not committed to git)
 BUILD_ENV="${SCRIPT_DIR}/build.env"
