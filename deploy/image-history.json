@@ -321,6 +321,24 @@
       "updateTime": "2026-10-21T09:05:04+05:00",
       "sourceCommit": "7010a0195f2beb87e08a52ef98296ee85e412567",
       "sourceDateEpoch": 1792555504
+    },
+    {
+      "type": "sev-snp",
+      "role": "k",
+      "version": "snp-app:9c0ed8bf29140e18320eb1f0aed448b70ac42bf2e218f4efeb6a8b94f165e5d3",
+      "createTime": "2026-12-02T20:22:28+05:00",
+      "updateTime": "2026-12-02T20:22:28+05:00",
+      "sourceCommit": "6f403570492c2b3161eeb245983b0c2beb430da4",
+      "sourceDateEpoch": 1796224948
+    },
+    {
+      "type": "sev-snp",
+      "role": "t",
+      "version": "snp-app:134bfe0c94c16a4f44c7f5af8001f2d02806e14f1800cd547f7dcde20dbae9a3",
+      "createTime": "2026-12-02T20:22:28+05:00",
+      "updateTime": "2026-12-02T20:22:28+05:00",
+      "sourceCommit": "6f403570492c2b3161eeb245983b0c2beb430da4",
+      "sourceDateEpoch": 1796224948
     }
   ]
 }
