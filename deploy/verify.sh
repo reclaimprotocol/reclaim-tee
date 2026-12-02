@@ -48,7 +48,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Same pinned BuildKit image as build.sh -- must match exactly
-BUILDKIT_IMAGE="moby/buildkit:buildx-stable-1@sha256:0168606be2315b7c807a03b3d8aa79beefdb31c98740cebdffdfeebf31190c9f"
+BUILDKIT_IMAGE="moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
 
 VERIFY_DIR=$(mktemp -d)
 WORKTREE_DIR=""

@@ -1,6 +1,6 @@
 # check=skip=SecretsUsedInArgOrEnv
-# Go 1.27.3 -- update digest when upgrading Go
-FROM golang:1.27.3-alpine3.24@sha256:cd410a5c6686417875bc4815688e96ae9769f8562debc545d29fe58e73d174f0 AS app-builder
+# Go 1.27.4 -- update digest when upgrading Go
+FROM golang:1.27.4-alpine3.24@sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586 AS app-builder
 ENV CGO_ENABLED=0
 WORKDIR /app
 

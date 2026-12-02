@@ -3,8 +3,8 @@
 # privileged with /dev mounted for the loop-free systemd-repart disk assembly.
 # Base images and the Ubuntu archive snapshot are pinned so a rebuild cannot
 # drift when live APT repositories supersede a package. Defaults match pins.env.
-ARG CA_IMAGE=alpine@sha256:d56c381f961d307a21b3ca004cf1e3910f106644aefb1f43e654c8a56c4fd395
-ARG UBUNTU_DIGEST=sha256:33ceb71981b602c1a7443a53469e4dba065f7503eab3078a2d7a57a2ab987517
+ARG CA_IMAGE=alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+ARG UBUNTU_DIGEST=sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
 
 # Ubuntu's minimal image has no TLS roots, but the official snapshot service
 # uses HTTPS. The pinned Alpine image still ships an older CA bundle. Bootstrap
@@ -24,7 +24,7 @@ COPY --from=apt-tls /tmp/ca-root/etc/ssl/certs/ca-certificates.crt /etc/ssl/cert
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-ARG APT_SNAPSHOT=20260821T133530Z
+ARG APT_SNAPSHOT=20261202T000000Z
 
 # Cloud-specific kernel: linux-image-gcp or linux-image-aws. Each ships a few
 # non-builtin modules the loader bundles+inserts (gve on GCP, sev-guest on AWS).
@@ -34,12 +34,12 @@ ARG KERNEL_PKG=linux-image-gcp
 # (snp-image/pins.env -> these build-args): the stub + ukify build it, zstd/cpio
 # compress+archive the initrd, binutils backs ukify's PE assembly, systemd ships
 # systemd-measure. dosfstools/mtools/python3 only touch the unmeasured disk.
-ARG SYSTEMD_BOOT_VER=255.4-1ubuntu8.17
-ARG SYSTEMD_UKIFY_VER=255.4-1ubuntu8.17
-ARG SYSTEMD_VER=255.4-1ubuntu8.17
+ARG SYSTEMD_BOOT_VER=255.4-1ubuntu8.19
+ARG SYSTEMD_UKIFY_VER=255.4-1ubuntu8.19
+ARG SYSTEMD_VER=255.4-1ubuntu8.19
 ARG ZSTD_VER=1.5.5+dfsg2-2build1.1
-ARG CPIO_VER=2.15+dfsg-1ubuntu2
-ARG BINUTILS_VER=2.42-4ubuntu2.10
+ARG CPIO_VER=2.15+dfsg-1ubuntu2.1
+ARG BINUTILS_VER=2.42-4ubuntu2.11
 ARG SBSIGNTOOL_VER=0.9.4-3.1ubuntu7
 ARG EFITOOLS_VER=1.9.2-3ubuntu3
 RUN sed -i \
