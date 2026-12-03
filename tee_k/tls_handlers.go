@@ -148,7 +148,8 @@ func (t *TEEK) performTLSHandshakeAndHTTP(sessionID string) error {
 	// a target host and reproduced locally without client logs.
 	t.logger.WithSession(sessionID).Info("TLS handshake complete",
 		zap.String("hostname", session.ConnectionData.Hostname),
-		zap.Uint16("cipher_suite", cipherSuite))
+		zap.Uint16("cipher_suite", cipherSuite),
+		zap.Uint16("key_group", tlsClient.GetKeyGroup()))
 
 	// Certificate info is stored as structured data instead of raw handshake packets
 
