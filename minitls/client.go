@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/hmac"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -110,7 +111,10 @@ type Client struct {
 	clientPrivateKeyP256   *ecdh.PrivateKey
 	clientPrivateKeyP384   *ecdh.PrivateKey
 	clientPrivateKeyP521   *ecdh.PrivateKey
+	clientMLKEM768         *mlkem.DecapsulationKey768
 	selectedKeyGroup       uint16
+	hrrSelectedGroup       uint16   // group named by a HelloRetryRequest, 0 if none
+	offeredGroups          []uint16 // exactly what ClientHello1's supported_groups advertised
 }
 
 // SetLogger sets the logger for the client
@@ -542,50 +546,34 @@ func (c *Client) sendClientFinished() error {
 }
 
 func (c *Client) buildClientHello(serverName string) ([]byte, error) {
-	// Generate X25519 key pair (primary)
-	curveX25519 := ecdh.X25519()
-	privateKeyX25519, err := curveX25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate X25519 key: %v", err)
+	// Fresh keys for every ClientHello1; HRR reuses them via keyShareData.
+	c.clientPrivateKeyX25519, c.clientPrivateKeyP256 = nil, nil
+	c.clientPrivateKeyP384, c.clientPrivateKeyP521 = nil, nil
+	c.clientMLKEM768 = nil
+	c.hrrSelectedGroup, c.selectedKeyGroup = 0, 0
+
+	// The hybrid is TLS 1.3-only, so a TLS 1.2-only hello omits it, as Go does.
+	tls13 := slices.Contains(c.Config.supportedVersions(), VersionTLS13)
+	c.offeredGroups = offeredKeyGroups
+	if !tls13 {
+		c.offeredGroups = slices.DeleteFunc(slices.Clone(offeredKeyGroups), func(group uint16) bool {
+			return group == X25519MLKEM768
+		})
 	}
 
-	// Generate P-256 key pair
-	curveP256 := ecdh.P256()
-	privateKeyP256, err := curveP256.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate P-256 key: %v", err)
+	// Marshal sends key_share only when TLS 1.3 is offered, so skip unused keygen.
+	var keyShares []keyShare
+	if tls13 {
+		for _, group := range c.offeredGroups {
+			data, err := c.keyShareData(group)
+			if err != nil {
+				return nil, err
+			}
+			keyShares = append(keyShares, keyShare{group: group, data: data})
+		}
 	}
 
-	// Generate P-384 key pair
-	curveP384 := ecdh.P384()
-	privateKeyP384, err := curveP384.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate P-384 key: %v", err)
-	}
-
-	// Generate P-521 key pair
-	curveP521 := ecdh.P521()
-	privateKeyP521, err := curveP521.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate P-521 key: %v", err)
-	}
-
-	// Store all private keys for potential use
-	c.clientPrivateKeyX25519 = privateKeyX25519
-	c.clientPrivateKeyP256 = privateKeyP256
-	c.clientPrivateKeyP384 = privateKeyP384
-	c.clientPrivateKeyP521 = privateKeyP521
-
-	publicKeyBytesX25519 := privateKeyX25519.PublicKey().Bytes()
-	publicKeyBytesP256 := privateKeyP256.PublicKey().Bytes()
-	publicKeyBytesP384 := privateKeyP384.PublicKey().Bytes()
-	publicKeyBytesP521 := privateKeyP521.PublicKey().Bytes()
-
-	c.logger.Debug("Generated key shares",
-		zap.Int("x25519_bytes", len(publicKeyBytesX25519)),
-		zap.Int("p256_bytes", len(publicKeyBytesP256)),
-		zap.Int("p384_bytes", len(publicKeyBytesP384)),
-		zap.Int("p521_bytes", len(publicKeyBytesP521)))
+	c.logger.Debug("Generated key shares", zap.Int("groups", len(keyShares)))
 
 	// Build ClientHello message with cipher suites respecting Config
 	cipherSuites := c.getCipherSuites()
@@ -629,8 +617,8 @@ func (c *Client) buildClientHello(serverName string) ([]byte, error) {
 		cipherSuites:       cipherSuites,
 		compressionMethods: []uint8{0},
 		serverName:         serverName,
-		supportedCurves:    []uint16{X25519, secp256r1, secp384r1, secp521r1}, // Support all major curves
-		supportedVersions:  c.Config.supportedVersions(),                      // Use Config-specified versions
+		supportedCurves:    c.offeredGroups,
+		supportedVersions:  c.Config.supportedVersions(), // Use Config-specified versions
 		supportedSignatureAlgorithms: []uint16{
 			// Modern algorithms (preferred)
 			ed25519, // EdDSA
@@ -648,12 +636,7 @@ func (c *Client) buildClientHello(serverName string) ([]byte, error) {
 			rsa_pkcs1_sha384,
 			rsa_pkcs1_sha512,
 		},
-		keyShares: []keyShare{
-			{group: X25519, data: publicKeyBytesX25519},
-			{group: secp256r1, data: publicKeyBytesP256},
-			{group: secp384r1, data: publicKeyBytesP384},
-			{group: secp521r1, data: publicKeyBytesP521},
-		},
+		keyShares:            keyShares,
 		alpnProtocols:        alpnProtocols, // RFC 7301 - Application-Layer Protocol Negotiation
 		extendedMasterSecret: true,          // RFC 7627 - binds the TLS 1.2 master secret to the transcript
 		encryptThenMAC: slices.ContainsFunc(cipherSuites, func(suite uint16) bool {
@@ -906,36 +889,16 @@ func (c *Client) continueTLS13Handshake(cipherSuite uint16) error {
 	serverHelloData := c.transcript[clientHelloLen:]
 
 	// Parse ServerHello to extract server key share for TLS 1.3
-	_, serverPublicKey, err := c.parseServerHello(serverHelloData)
+	_, serverShare, err := c.parseServerHello(serverHelloData)
 	if err != nil {
 		return fmt.Errorf("failed to parse ServerHello for TLS 1.3: %v", err)
 	}
 
 	c.logger.Debug("Negotiated TLS 1.3 cipher suite", zap.Uint16("cipher_suite", cipherSuite))
 
-	// Use the correct private key based on which group the server selected
-	var selectedPrivateKey *ecdh.PrivateKey
-	switch c.selectedKeyGroup {
-	case 0x001d: // X25519
-		selectedPrivateKey = c.clientPrivateKeyX25519
-	case 0x0017: // secp256r1 (P-256)
-		selectedPrivateKey = c.clientPrivateKeyP256
-	case 0x0018: // secp384r1 (P-384)
-		selectedPrivateKey = c.clientPrivateKeyP384
-	case 0x0019: // secp521r1 (P-521)
-		selectedPrivateKey = c.clientPrivateKeyP521
-	default:
-		return fmt.Errorf("server selected unsupported key group: 0x%04x", c.selectedKeyGroup)
-	}
-
-	if selectedPrivateKey == nil {
-		return fmt.Errorf("server selected key group 0x%04x but we don't have the private key", c.selectedKeyGroup)
-	}
-
-	// Derive shared secret using ECDH
-	sharedSecret, err := selectedPrivateKey.ECDH(serverPublicKey)
+	sharedSecret, err := c.keyShareSecret(c.selectedKeyGroup, serverShare)
 	if err != nil {
-		return fmt.Errorf("ECDH failed: %v", err)
+		return fmt.Errorf("key exchange failed: %v", err)
 	}
 
 	// c.logger.Debug("Shared secret", zap.Int("bytes", len(sharedSecret)), zap.String("secret", fmt.Sprintf("%x", sharedSecret)))
@@ -1187,7 +1150,7 @@ func (c *Client) extractServerRandomTLS12(serverHello []byte) error {
 	return nil
 }
 
-func (c *Client) parseServerHello(data []byte) (uint16, *ecdh.PublicKey, error) {
+func (c *Client) parseServerHello(data []byte) (uint16, []byte, error) {
 	if len(data) < 40 {
 		return 0, nil, fmt.Errorf("ServerHello too short")
 	}
@@ -1232,18 +1195,18 @@ func (c *Client) parseServerHello(data []byte) (uint16, *ecdh.PublicKey, error) 
 	extensionsData := data[offset : offset+extensionsLen]
 
 	// Parse extensions: key_share and ALPN
-	serverPublicKey, err := c.parseServerHelloExtensions(extensionsData)
+	serverShare, err := c.parseServerHelloExtensions(extensionsData)
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to parse extensions: %v", err)
 	}
 
 	_ = random // Suppress unused variable warning
-	return cipherSuite, serverPublicKey, nil
+	return cipherSuite, serverShare, nil
 }
 
 // parseServerHelloExtensions parses ServerHello extensions (key_share, ALPN, etc.)
-func (c *Client) parseServerHelloExtensions(extensionsData []byte) (*ecdh.PublicKey, error) {
-	var serverPublicKey *ecdh.PublicKey
+func (c *Client) parseServerHelloExtensions(extensionsData []byte) ([]byte, error) {
+	var serverShare []byte
 	c.negotiatedProtocol = "" // Reset negotiated ALPN protocol
 
 	offset := 0
@@ -1268,7 +1231,7 @@ func (c *Client) parseServerHelloExtensions(extensionsData []byte) (*ecdh.Public
 			if err != nil {
 				return nil, fmt.Errorf("failed to parse key_share: %v", err)
 			}
-			serverPublicKey = keyShare
+			serverShare = keyShare
 			c.logger.Debug("Parsed key_share extension", zap.Int("length", extLen))
 
 		case extensionALPN: // 16
@@ -1310,14 +1273,16 @@ func (c *Client) parseServerHelloExtensions(extensionsData []byte) (*ecdh.Public
 		offset += extLen
 	}
 
-	if serverPublicKey == nil {
+	if serverShare == nil {
 		return nil, fmt.Errorf("key_share extension not found")
 	}
 
-	return serverPublicKey, nil
+	return serverShare, nil
 }
 
-func (c *Client) parseKeyShare(data []byte) (*ecdh.PublicKey, error) {
+// parseKeyShare records the server's group and returns its raw share;
+// keyShareSecret validates the share against that group.
+func (c *Client) parseKeyShare(data []byte) ([]byte, error) {
 	if len(data) < 4 {
 		c.logger.Error("key_share data too short",
 			zap.Int("data_length", len(data)),
@@ -1328,40 +1293,147 @@ func (c *Client) parseKeyShare(data []byte) (*ecdh.PublicKey, error) {
 	group := uint16(data[0])<<8 | uint16(data[1])
 	keyLen := int(data[2])<<8 | int(data[3])
 
-	// Store the selected group so we know which private key to use
-	c.selectedKeyGroup = group
-
-	// Accept X25519, P-256, P-384, and P-521
-	var curve ecdh.Curve
-	switch group {
-	case 0x001d: // X25519
-		curve = ecdh.X25519()
-	case 0x0017: // secp256r1 (P-256)
-		curve = ecdh.P256()
-	case 0x0018: // secp384r1 (P-384)
-		curve = ecdh.P384()
-	case 0x0019: // secp521r1 (P-521)
-		curve = ecdh.P521()
-	default:
+	if !slices.Contains(c.offeredGroups, group) {
 		return nil, fmt.Errorf("unsupported key share group: 0x%04x", group)
 	}
+	// RFC 8446 4.2.8: after an HRR the ServerHello must use the HRR's group.
+	if c.hrrSelectedGroup != 0 && group != c.hrrSelectedGroup {
+		return nil, fmt.Errorf("ServerHello key_share group 0x%04x differs from HelloRetryRequest group 0x%04x", group, c.hrrSelectedGroup)
+	}
 
-	if len(data) < 4+keyLen {
+	// A ServerHello key_share holds exactly one KeyShareEntry.
+	if len(data) != 4+keyLen {
 		return nil, fmt.Errorf("invalid key_share length")
 	}
+
+	// Store the selected group so we know which private key to use
+	c.selectedKeyGroup = group
 
 	keyBytes := data[4 : 4+keyLen]
 	c.logger.Debug("Server public key",
 		zap.Int("bytes", len(keyBytes)),
 		zap.Uint16("group", group),
-		zap.String("key", fmt.Sprintf("%x", keyBytes)))
+		zap.Binary("key", keyBytes))
 
-	publicKey, err := curve.NewPublicKey(keyBytes)
+	return keyBytes, nil
+}
+
+// curveForGroup maps a classic ECDHE group to its curve for TLS 1.2 and 1.3.
+func curveForGroup(group uint16) (ecdh.Curve, error) {
+	switch group {
+	case X25519:
+		return ecdh.X25519(), nil
+	case secp256r1:
+		return ecdh.P256(), nil
+	case secp384r1:
+		return ecdh.P384(), nil
+	case secp521r1:
+		return ecdh.P521(), nil
+	default:
+		return nil, fmt.Errorf("unsupported curve: 0x%04x", group)
+	}
+}
+
+// ecdhKeySlot maps a classic ECDHE group to its private key field and curve.
+func (c *Client) ecdhKeySlot(group uint16) (**ecdh.PrivateKey, ecdh.Curve, error) {
+	var slot **ecdh.PrivateKey
+	switch group {
+	case X25519:
+		slot = &c.clientPrivateKeyX25519
+	case secp256r1:
+		slot = &c.clientPrivateKeyP256
+	case secp384r1:
+		slot = &c.clientPrivateKeyP384
+	case secp521r1:
+		slot = &c.clientPrivateKeyP521
+	default:
+		return nil, nil, fmt.Errorf("unsupported key group: 0x%04x", group)
+	}
+	curve, err := curveForGroup(group)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slot, curve, nil
+}
+
+// keyShareData returns our public share for group, generating the key on first
+// use. The hybrid share reuses the X25519 key, as Go's crypto/tls does.
+func (c *Client) keyShareData(group uint16) ([]byte, error) {
+	if group == X25519MLKEM768 {
+		x25519Share, err := c.keyShareData(X25519)
+		if err != nil {
+			return nil, err
+		}
+		if c.clientMLKEM768 == nil {
+			key, err := mlkem.GenerateKey768()
+			if err != nil {
+				return nil, fmt.Errorf("failed to generate ML-KEM-768 key: %v", err)
+			}
+			c.clientMLKEM768 = key
+		}
+		return append(c.clientMLKEM768.EncapsulationKey().Bytes(), x25519Share...), nil
+	}
+
+	stored, curve, err := c.ecdhKeySlot(group)
+	if err != nil {
+		return nil, err
+	}
+	if *stored == nil {
+		key, err := curve.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate key for group 0x%04x: %v", group, err)
+		}
+		*stored = key
+	}
+	return (*stored).PublicKey().Bytes(), nil
+}
+
+// keyShareSecret derives the TLS 1.3 (EC)DHE input to the key schedule.
+func (c *Client) keyShareSecret(group uint16, serverShare []byte) ([]byte, error) {
+	if group == X25519MLKEM768 {
+		return c.x25519MLKEM768Secret(serverShare)
+	}
+
+	stored, curve, err := c.ecdhKeySlot(group)
+	if err != nil {
+		return nil, err
+	}
+	if *stored == nil {
+		return nil, fmt.Errorf("server selected key group 0x%04x but we don't have the private key", group)
+	}
+	serverPublicKey, err := curve.NewPublicKey(serverShare)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse server public key: %v", err)
 	}
+	sharedSecret, err := (*stored).ECDH(serverPublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("ECDH failed: %v", err)
+	}
+	return sharedSecret, nil
+}
 
-	return publicKey, nil
+// Server share is ML-KEM ciphertext || X25519 point; the secret is
+// ML-KEM secret || X25519 secret (draft-ietf-tls-ecdhe-mlkem).
+func (c *Client) x25519MLKEM768Secret(serverShare []byte) ([]byte, error) {
+	if c.clientMLKEM768 == nil || c.clientPrivateKeyX25519 == nil {
+		return nil, fmt.Errorf("server selected X25519MLKEM768 but we don't have the private key")
+	}
+	if len(serverShare) != mlkem.CiphertextSize768+32 {
+		return nil, fmt.Errorf("invalid X25519MLKEM768 server share length %d", len(serverShare))
+	}
+	mlkemSecret, err := c.clientMLKEM768.Decapsulate(serverShare[:mlkem.CiphertextSize768])
+	if err != nil {
+		return nil, fmt.Errorf("ML-KEM-768 decapsulation failed: %v", err)
+	}
+	serverPublicKey, err := ecdh.X25519().NewPublicKey(serverShare[mlkem.CiphertextSize768:])
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse server X25519 share: %v", err)
+	}
+	ecdhSecret, err := c.clientPrivateKeyX25519.ECDH(serverPublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("X25519 failed: %v", err)
+	}
+	return append(mlkemSecret, ecdhSecret...), nil
 }
 
 func handshakeTypeString(t HandshakeType) string {
@@ -1587,6 +1659,11 @@ func (c *Client) GetHandshakeIV() []byte {
 // GetCipherSuite returns the negotiated cipher suite
 func (c *Client) GetCipherSuite() uint16 {
 	return c.cipherSuite
+}
+
+// GetKeyGroup returns the negotiated (EC)DHE group, 0 for static-RSA TLS 1.2.
+func (c *Client) GetKeyGroup() uint16 {
+	return c.selectedKeyGroup
 }
 
 // GetClientApplicationAEAD returns the client application AEAD for split AEAD operations
@@ -1903,33 +1980,13 @@ func (c *Client) buildClientHelloForHRR(serverName string, selectedGroup uint16,
 		zap.Bool("has_cookie", len(cookie) > 0))
 
 	// Reuse the key generated for this group in ClientHello1 when present.
-	// CH1 offers all four groups, so the server may legitimately pick any.
-	var stored **ecdh.PrivateKey
-	var curve ecdh.Curve
-
-	switch selectedGroup {
-	case X25519: // 0x001d = 29
-		stored, curve = &c.clientPrivateKeyX25519, ecdh.X25519()
-	case secp256r1: // 0x0017 = 23
-		stored, curve = &c.clientPrivateKeyP256, ecdh.P256()
-	case secp384r1: // 0x0018 = 24
-		stored, curve = &c.clientPrivateKeyP384, ecdh.P384()
-	case secp521r1: // 0x0019 = 25
-		stored, curve = &c.clientPrivateKeyP521, ecdh.P521()
-	default:
-		return nil, fmt.Errorf("unsupported key group in HelloRetryRequest: 0x%04x", selectedGroup)
+	// CH1 offers every group, so the server may legitimately pick any.
+	publicKeyBytes, err := c.keyShareData(selectedGroup)
+	if err != nil {
+		return nil, fmt.Errorf("HelloRetryRequest group: %w", err)
 	}
 
-	if *stored == nil {
-		key, err := curve.GenerateKey(rand.Reader)
-		if err != nil {
-			return nil, fmt.Errorf("failed to generate key for group 0x%04x: %v", selectedGroup, err)
-		}
-		*stored = key
-	}
-	publicKeyBytes := (*stored).PublicKey().Bytes()
-
-	c.selectedKeyGroup = selectedGroup
+	c.hrrSelectedGroup = selectedGroup
 
 	// Build ClientHello message with same parameters as original but only selected key share
 	cipherSuites := c.getCipherSuites()
@@ -1950,7 +2007,7 @@ func (c *Client) buildClientHelloForHRR(serverName string, selectedGroup uint16,
 		cipherSuites:       cipherSuites,
 		compressionMethods: []uint8{0},
 		serverName:         serverName,
-		supportedCurves:    []uint16{X25519, secp256r1, secp384r1, secp521r1}, // Support all major curves
+		supportedCurves:    c.offeredGroups,
 		supportedVersions:  c.Config.supportedVersions(),
 		supportedSignatureAlgorithms: []uint16{
 			// Modern algorithms (preferred)

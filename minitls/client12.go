@@ -165,17 +165,8 @@ func (c *Client) prepareTLS12KeyExchange() (preMasterSecret, clientKeyExchange [
 			return nil, nil, false, fmt.Errorf("failed to parse ServerKeyExchange public key: %v", parseErr)
 		}
 
-		var clientCurve ecdh.Curve
-		switch msg.GetNamedCurve() {
-		case X25519:
-			clientCurve = ecdh.X25519()
-		case secp256r1:
-			clientCurve = ecdh.P256()
-		case secp384r1:
-			clientCurve = ecdh.P384()
-		case secp521r1:
-			clientCurve = ecdh.P521()
-		default:
+		clientCurve, curveErr := curveForGroup(msg.GetNamedCurve())
+		if curveErr != nil {
 			return nil, nil, false, fmt.Errorf("unsupported client curve: %d", msg.GetNamedCurve())
 		}
 		privateKey, generateErr := clientCurve.GenerateKey(rand.Reader)
@@ -191,6 +182,7 @@ func (c *Client) prepareTLS12KeyExchange() (preMasterSecret, clientKeyExchange [
 		if ecdhErr != nil {
 			return nil, nil, false, fmt.Errorf("ECDH failed: %v", ecdhErr)
 		}
+		c.selectedKeyGroup = msg.GetNamedCurve()
 		return secret, NewClientKeyExchange(privateKey.PublicKey().Bytes()).Marshal(), certRequestReceived, nil
 
 	case TLS12KeyExchangeRSA:
@@ -537,17 +529,8 @@ func (c *Client) parseServerKeyExchange(data []byte) (*ecdh.PublicKey, error) {
 	}
 
 	// Use the curve specified by the server
-	var curve ecdh.Curve
-	switch msg.GetNamedCurve() {
-	case X25519:
-		curve = ecdh.X25519()
-	case secp256r1:
-		curve = ecdh.P256()
-	case secp384r1:
-		curve = ecdh.P384()
-	case secp521r1:
-		curve = ecdh.P521()
-	default:
+	curve, err := curveForGroup(msg.GetNamedCurve())
+	if err != nil {
 		return nil, fmt.Errorf("unsupported curve: %d", msg.GetNamedCurve())
 	}
 

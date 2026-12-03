@@ -226,7 +226,7 @@ func TestPreCBCClientHelloKeepsOriginalAEADOnlySurface(t *testing.T) {
 }
 
 func TestBuildClientHelloForHRRSupportsAllOfferedGroups(t *testing.T) {
-	for _, group := range []uint16{X25519, secp256r1, secp384r1, secp521r1} {
+	for _, group := range []uint16{X25519, X25519MLKEM768, secp256r1, secp384r1, secp521r1} {
 		c := NewClientWithConfig(nil, &Config{})
 		if _, err := c.buildClientHello("example.com"); err != nil {
 			t.Fatalf("buildClientHello: %v", err)

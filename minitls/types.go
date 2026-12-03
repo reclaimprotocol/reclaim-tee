@@ -541,11 +541,16 @@ const (
 
 // TLS 1.3 Supported Groups
 const (
-	secp256r1 = 23
-	secp384r1 = 24
-	secp521r1 = 25
-	X25519    = 29
+	secp256r1      = 23
+	secp384r1      = 24
+	secp521r1      = 25
+	X25519         = 29
+	X25519MLKEM768 = 0x11EC // draft-ietf-tls-ecdhe-mlkem hybrid
 )
+
+// supported_groups and key_share order. The hybrid sits below X25519: offered,
+// not forced, so the server's own preference decides.
+var offeredKeyGroups = []uint16{X25519, X25519MLKEM768, secp256r1, secp384r1, secp521r1}
 
 // Signature Algorithms (IANA TLS SignatureScheme Registry)
 const (
