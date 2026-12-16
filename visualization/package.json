@@ -12,7 +12,7 @@
   "description": "Interactive 3D walkthrough of the Reclaim TEE proving flow",
   "dependencies": {
     "three": "^0.186.1",
-    "vite": "^8.3.4",
+    "vite": "^8.4.4",
     "vite-plugin-singlefile": "^2.3.4"
   }
 }
