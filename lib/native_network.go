@@ -99,6 +99,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -222,19 +223,37 @@ type DelegatedConn struct {
 
 	// Buffered read data for partial reads
 	readBuffer []byte
+
+	deadlineMutex sync.Mutex
+	readDeadline  time.Time
+
+	// readNative performs one bounded native read. Tests replace it.
+	readNative func(maxBytes, timeoutMs int) (readResultStruct, error)
 }
+
+const (
+	// nativeReadPoll bounds one native read. A read without a deadline repeats
+	// it until data arrives or the connection closes.
+	nativeReadPoll = 30 * time.Second
+	// nativeReadGrace is how long after its timeout a native read may answer.
+	nativeReadGrace = 5 * time.Second
+
+	nativeReadTimedOut = C.NATIVE_NET_ERROR_TIMEOUT
+)
 
 // Ensure DelegatedConn implements net.Conn
 var _ net.Conn = (*DelegatedConn)(nil)
 
 // newDelegatedConn creates a new DelegatedConn wrapping a native handle
 func newDelegatedConn(handle C.native_conn_handle_t, connType C.connection_type_t, remoteAddr string) *DelegatedConn {
-	return &DelegatedConn{
+	c := &DelegatedConn{
 		handle:     handle,
 		connType:   connType,
 		remoteAddr: remoteAddr,
 		localAddr:  "native:0",
 	}
+	c.readNative = c.callNativeRead
+	return c
 }
 
 // Read implements net.Conn.Read
@@ -258,10 +277,66 @@ func (c *DelegatedConn) Read(b []byte) (int, error) {
 		return n, nil
 	}
 
+	for {
+		deadline := c.currentReadDeadline()
+		wait := nativeReadPoll
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return 0, os.ErrDeadlineExceeded
+			}
+			// Round up so a sub-millisecond remainder still waits.
+			wait = min(wait, remaining.Truncate(time.Millisecond)+time.Millisecond)
+		}
+
+		readRes, err := c.readNative(len(b), int(wait.Milliseconds()))
+		if err != nil {
+			return 0, err
+		}
+
+		switch readRes.err {
+		case C.NATIVE_NET_SUCCESS:
+			if len(readRes.data) <= 0 {
+				return 0, io.EOF
+			}
+
+			n := copy(b, readRes.data)
+			if n < len(readRes.data) {
+				c.readBuffer = append(c.readBuffer, readRes.data[n:]...)
+			}
+			return n, nil
+
+		case nativeReadTimedOut:
+			// The native side consumed nothing. An idle connection is not a
+			// failed one, so keep waiting until the caller's own deadline.
+			continue
+
+		case C.NATIVE_NET_ERROR_EOF:
+			return 0, io.EOF
+
+		case C.NATIVE_NET_ERROR_CLOSED:
+			atomic.StoreInt32(&c.closed, 1)
+			return 0, ErrNativeConnectionClosed
+
+		default:
+			return 0, fmt.Errorf("native read error: code %d", readRes.err)
+		}
+	}
+}
+
+func (c *DelegatedConn) currentReadDeadline() time.Time {
+	c.deadlineMutex.Lock()
+	defer c.deadlineMutex.Unlock()
+	return c.readDeadline
+}
+
+// callNativeRead performs one native read bounded by timeoutMs. It returns an
+// error only when the connection is closed or the native side never answers.
+func (c *DelegatedConn) callNativeRead(maxBytes, timeoutMs int) (readResultStruct, error) {
 	c.closeMutex.RLock()
 	if atomic.LoadInt32(&c.closed) == 1 {
 		c.closeMutex.RUnlock()
-		return 0, ErrNativeConnectionClosed
+		return readResultStruct{}, ErrNativeConnectionClosed
 	}
 
 	// Call native read callback via async request ID
@@ -269,42 +344,16 @@ func (c *DelegatedConn) Read(b []byte) (int, error) {
 	ch := make(chan interface{}, 1)
 	registerReq(reqID, ch, nil)
 
-	C.call_native_read_async(C.int64_t(reqID), c.handle, C.int(len(b)), C.int(30000))
+	C.call_native_read_async(C.int64_t(reqID), c.handle, C.int(maxBytes), C.int(timeoutMs))
 	c.closeMutex.RUnlock()
 	defer unregisterReq(reqID)
 
-	var readRes readResultStruct
 	select {
 	case resIntf := <-ch:
-		readRes = resIntf.(readResultStruct)
-	case <-time.After(35 * time.Second): // Safety fallback
-		return 0, ErrNativeNetworkTimeout
-	}
-
-	switch readRes.err {
-	case C.NATIVE_NET_SUCCESS:
-		if len(readRes.data) <= 0 {
-			return 0, io.EOF
-		}
-
-		n := copy(b, readRes.data)
-		if n < len(readRes.data) {
-			c.readBuffer = append(c.readBuffer, readRes.data[n:]...)
-		}
-		return n, nil
-
-	case C.NATIVE_NET_ERROR_EOF:
-		return 0, io.EOF
-
-	case C.NATIVE_NET_ERROR_TIMEOUT:
-		return 0, ErrNativeNetworkTimeout
-
-	case C.NATIVE_NET_ERROR_CLOSED:
-		atomic.StoreInt32(&c.closed, 1)
-		return 0, ErrNativeConnectionClosed
-
-	default:
-		return 0, fmt.Errorf("native read error: code %d", readRes.err)
+		return resIntf.(readResultStruct), nil
+	case <-time.After(time.Duration(timeoutMs)*time.Millisecond + nativeReadGrace):
+		// The callback was lost and may have consumed bytes: do not retry.
+		return readResultStruct{}, ErrNativeNetworkTimeout
 	}
 }
 
@@ -393,13 +442,16 @@ func (c *DelegatedConn) RemoteAddr() net.Addr {
 
 // SetDeadline implements net.Conn.SetDeadline
 func (c *DelegatedConn) SetDeadline(t time.Time) error {
-	// Deadlines are handled per-operation via timeouts in native callbacks
-	return nil
+	// Writes keep their fixed native timeout.
+	return c.SetReadDeadline(t)
 }
 
-// SetReadDeadline implements net.Conn.SetReadDeadline
+// SetReadDeadline implements net.Conn.SetReadDeadline. A Read already in
+// progress applies the new deadline after its current native read.
 func (c *DelegatedConn) SetReadDeadline(t time.Time) error {
-	// Deadlines are handled per-operation via timeouts in native callbacks
+	c.deadlineMutex.Lock()
+	c.readDeadline = t
+	c.deadlineMutex.Unlock()
 	return nil
 }
 
