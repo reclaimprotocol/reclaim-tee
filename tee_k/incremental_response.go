@@ -18,7 +18,7 @@ func (t *TEEK) negotiateResponseMode(session *shared.Session, state *TEEKSession
 	if requested != legacy && requested != teeproto.ResponseMode_RESPONSE_MODE_INCREMENTAL_V1 {
 		return legacy, nil, fmt.Errorf("unsupported response mode")
 	}
-	if requested == legacy || minitls.IsTLS12CBCCipherSuite(state.CipherSuite) {
+	if !t.incrementalResponses || requested == legacy || minitls.IsTLS12CBCCipherSuite(state.CipherSuite) {
 		return legacy, nil, nil
 	}
 	identity, err := t.connManager.identityForSession(session)

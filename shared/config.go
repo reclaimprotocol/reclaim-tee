@@ -22,6 +22,15 @@ func GetEnvIntOrDefault(key string, defaultValue int) int {
 	return defaultValue
 }
 
+// GetEnvBoolOrDefault parses a boolean variable. Unset or invalid values
+// return defaultValue.
+func GetEnvBoolOrDefault(key string, defaultValue bool) bool {
+	if value, err := strconv.ParseBool(os.Getenv(key)); err == nil {
+		return value
+	}
+	return defaultValue
+}
+
 // GetHTTPSProxyURL returns the HTTPS proxy URL template from env
 func GetHTTPSProxyURL() string {
 	return os.Getenv("HTTPS_PROXY_URL")

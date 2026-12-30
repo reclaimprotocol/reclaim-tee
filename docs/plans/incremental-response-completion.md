@@ -151,6 +151,9 @@ Deploy TEEs that support both modes first.
 Then release clients that request incremental v1 and require explicit acceptance.
 Clients can request legacy mode to restore EOF behavior.
 Retain legacy support throughout this change.
+
+TEE_K selects legacy mode for every session unless `INCREMENTAL_RESPONSES=true`.
+Incremental v1 waits one network round trip per batch, so large responses over mobile links outlast client and session timeouts.
 Do not merge, deploy, or alter the attestor as part of local implementation verification.
 
 ## Local verification commands
