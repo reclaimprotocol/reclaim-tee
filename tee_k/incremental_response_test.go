@@ -17,13 +17,16 @@ func TestIncrementalKNegotiationPreservesLegacyAndCBC(t *testing.T) {
 		requested teeproto.ResponseMode
 		suite     uint16
 		supports  bool
+		enabled   bool
 	}{
-		{"old client", 0, minitls.TLS_AES_128_GCM_SHA256, true},
-		{"old peer", 1, minitls.TLS_AES_128_GCM_SHA256, false},
-		{"CBC fallback", 1, minitls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, true},
+		{"old client", 0, minitls.TLS_AES_128_GCM_SHA256, true, true},
+		{"old peer", 1, minitls.TLS_AES_128_GCM_SHA256, false, true},
+		{"CBC fallback", 1, minitls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, true, true},
+		{"disabled by server", 1, minitls.TLS_AES_128_GCM_SHA256, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			teek, _, session, connection, _ := newTEEKPeerLossSession(t)
+			teek.incrementalResponses = tc.enabled
 			connection.supportsIncrementalResponses = tc.supports
 			state, err := teek.sessionManager.stateForSession(session)
 			if err != nil {
@@ -41,6 +44,7 @@ func TestIncrementalKNegotiationPreservesLegacyAndCBC(t *testing.T) {
 
 func TestIncrementalKNegotiationRequiresExactPeerAck(t *testing.T) {
 	teek, cm, session, connection, _ := newTEEKPeerLossSession(t)
+	teek.incrementalResponses = true
 	connection.supportsIncrementalResponses = true
 	peer, messages := newAckTestWebSocketWithMessages(t)
 	connection.conn = peer
