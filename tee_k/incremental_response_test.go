@@ -17,23 +17,23 @@ func TestIncrementalKNegotiationPreservesLegacyAndCBC(t *testing.T) {
 		requested teeproto.ResponseMode
 		suite     uint16
 		supports  bool
-		enabled   bool
+		hostname  string
 	}{
-		{"old client", 0, minitls.TLS_AES_128_GCM_SHA256, true, true},
-		{"old peer", 1, minitls.TLS_AES_128_GCM_SHA256, false, true},
-		{"CBC fallback", 1, minitls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, true, true},
-		{"disabled by server", 1, minitls.TLS_AES_128_GCM_SHA256, true, false},
+		{"old client", 0, minitls.TLS_AES_128_GCM_SHA256, true, "example.com"},
+		{"old peer", 1, minitls.TLS_AES_128_GCM_SHA256, false, "example.com"},
+		{"CBC fallback", 1, minitls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, true, "example.com"},
+		{"legacy host", 1, minitls.TLS_AES_128_GCM_SHA256, true, "www.facebook.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			teek, _, session, connection, _ := newTEEKPeerLossSession(t)
-			teek.incrementalResponses = tc.enabled
+			teek.legacyResponseHosts = defaultLegacyResponseHosts
 			connection.supportsIncrementalResponses = tc.supports
 			state, err := teek.sessionManager.stateForSession(session)
 			if err != nil {
 				t.Fatal(err)
 			}
 			state.CipherSuite = tc.suite
-			session.ConnectionData = &shared.RequestConnectionData{RequestedResponseMode: tc.requested}
+			session.ConnectionData = &shared.RequestConnectionData{Hostname: tc.hostname, RequestedResponseMode: tc.requested}
 			mode, binding, err := teek.negotiateResponseMode(session, state)
 			if err != nil || mode != 0 || len(binding) != 0 || session.ResponseState.Incremental.Active() {
 				t.Fatalf("legacy negotiation = %v,%x,%v", mode, binding, err)
@@ -44,7 +44,7 @@ func TestIncrementalKNegotiationPreservesLegacyAndCBC(t *testing.T) {
 
 func TestIncrementalKNegotiationRequiresExactPeerAck(t *testing.T) {
 	teek, cm, session, connection, _ := newTEEKPeerLossSession(t)
-	teek.incrementalResponses = true
+	teek.legacyResponseHosts = defaultLegacyResponseHosts
 	connection.supportsIncrementalResponses = true
 	peer, messages := newAckTestWebSocketWithMessages(t)
 	connection.conn = peer
@@ -53,7 +53,7 @@ func TestIncrementalKNegotiationRequiresExactPeerAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.CipherSuite = minitls.TLS_AES_128_GCM_SHA256
-	session.ConnectionData = &shared.RequestConnectionData{RequestedResponseMode: teeproto.ResponseMode_RESPONSE_MODE_INCREMENTAL_V1}
+	session.ConnectionData = &shared.RequestConnectionData{Hostname: "example.com", RequestedResponseMode: teeproto.ResponseMode_RESPONSE_MODE_INCREMENTAL_V1}
 	identity, err := cm.identityForSession(session)
 	if err != nil {
 		t.Fatal(err)

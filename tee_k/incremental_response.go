@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"crypto/rand"
 	"fmt"
+	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/reclaimprotocol/reclaim-tee/minitls"
@@ -12,13 +15,51 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// defaultLegacyResponseHosts serve multi-megabyte responses and close the
+// connection when done. Released clients submit about one TLS record per round
+// trip in incremental mode, so these responses outlast client and session
+// timeouts. Remove an entry once clients that fill their batches are widespread.
+//
+// Only list origins that honor "Connection: close": legacy mode completes a
+// response only at EOF.
+var defaultLegacyResponseHosts = []string{"facebook.com", "instagram.com"}
+
+// loadLegacyResponseHosts reads the comma-separated LEGACY_RESPONSE_HOSTS. Unset
+// selects the default list; an empty value lists no hosts.
+func loadLegacyResponseHosts() []string {
+	value, ok := os.LookupEnv("LEGACY_RESPONSE_HOSTS")
+	if !ok {
+		return defaultLegacyResponseHosts
+	}
+	var hosts []string
+	for host := range strings.SplitSeq(value, ",") {
+		if host = normalizeHost(host); host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
+}
+
+func normalizeHost(host string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+}
+
+// usesLegacyResponse reports whether hostname is a listed domain or one of its
+// subdomains.
+func usesLegacyResponse(hostname string, hosts []string) bool {
+	hostname = normalizeHost(hostname)
+	return slices.ContainsFunc(hosts, func(host string) bool {
+		return hostname == host || strings.HasSuffix(hostname, "."+host)
+	})
+}
+
 func (t *TEEK) negotiateResponseMode(session *shared.Session, state *TEEKSessionState) (teeproto.ResponseMode, []byte, error) {
 	legacy := teeproto.ResponseMode_RESPONSE_MODE_LEGACY_EOF
 	requested := session.ConnectionData.RequestedResponseMode
 	if requested != legacy && requested != teeproto.ResponseMode_RESPONSE_MODE_INCREMENTAL_V1 {
 		return legacy, nil, fmt.Errorf("unsupported response mode")
 	}
-	if !t.incrementalResponses || requested == legacy || minitls.IsTLS12CBCCipherSuite(state.CipherSuite) {
+	if requested == legacy || usesLegacyResponse(session.ConnectionData.Hostname, t.legacyResponseHosts) || minitls.IsTLS12CBCCipherSuite(state.CipherSuite) {
 		return legacy, nil, nil
 	}
 	identity, err := t.connManager.identityForSession(session)

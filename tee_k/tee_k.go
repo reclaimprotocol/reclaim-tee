@@ -50,9 +50,9 @@ type TEEK struct {
 	forceCipherSuite string                     // Force specific cipher suite: hex ID (e.g. "0xc02f") or name, or "" for auto
 	certFetcher      minitls.CertificateFetcher // Shared cached certificate fetcher
 
-	// incrementalResponses permits RESPONSE_MODE_INCREMENTAL_V1. When false,
-	// every session uses legacy EOF mode, whatever the client requests.
-	incrementalResponses bool
+	// legacyResponseHosts always use legacy EOF response mode, whatever the
+	// client requests.
+	legacyResponseHosts []string
 
 	// Single Session Mode: ECDSA signing keys
 	signingKeyPair *shared.SigningKeyPair // ECDSA key pair for signing transcripts
@@ -132,7 +132,7 @@ func NewTEEKWithConfig(config *TEEKConfig) *TEEK {
 	teek.SetTEETURL(config.TEETURL)
 	teek.SetForceTLSVersion(config.ForceTLSVersion)
 	teek.SetForceCipherSuite(config.ForceCipherSuite)
-	teek.incrementalResponses = config.IncrementalResponses
+	teek.legacyResponseHosts = config.LegacyResponseHosts
 	return teek
 }
 
@@ -175,7 +175,7 @@ func NewTEEKForRouter(
 	teek.SetTEETURL(scheme + "://" + config.PeerAddr + "/ws")
 	teek.SetForceTLSVersion(config.ForceTLSVersion)
 	teek.SetForceCipherSuite(config.ForceCipherSuite)
-	teek.incrementalResponses = config.IncrementalResponses
+	teek.legacyResponseHosts = config.LegacyResponseHosts
 	return teek
 }
 
