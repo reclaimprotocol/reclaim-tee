@@ -152,8 +152,11 @@ Then release clients that request incremental v1 and require explicit acceptance
 Clients can request legacy mode to restore EOF behavior.
 Retain legacy support throughout this change.
 
-TEE_K selects legacy mode for every session unless `INCREMENTAL_RESPONSES=true`.
-Incremental v1 waits one network round trip per batch, so large responses over mobile links outlast client and session timeouts.
+TEE_K selects legacy mode for the domains in `LEGACY_RESPONSE_HOSTS`, by default `facebook.com` and `instagram.com`.
+Incremental v1 waits one network round trip per batch, and released clients submit about one record per batch.
+Large responses over mobile links then outlast client and session timeouts.
+Listed origins must close the connection after the response.
+Clients with a read buffer that holds a full batch do not need the list.
 Do not merge, deploy, or alter the attestor as part of local implementation verification.
 
 ## Local verification commands

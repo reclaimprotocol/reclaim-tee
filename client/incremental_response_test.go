@@ -170,12 +170,14 @@ func TestIncrementalTCPAuthenticatesBoundedBatches(t *testing.T) {
 		for _, tc := range []struct {
 			name         string
 			records      int
+			recordBody   int // body bytes per record; 0 means 1
 			badRecord    int
 			completeHead bool
 			wantBatches  []int
 			wantError    string
 		}{
 			{name: "coalesced records", records: 2*shared.MaxIncrementalBatchRecords + 3, badRecord: -1, wantBatches: []int{shared.MaxIncrementalBatchRecords, shared.MaxIncrementalBatchRecords, 3}},
+			{name: "full batch of near-maximum-size records in one read", records: shared.MaxIncrementalBatchRecords, recordBody: 16000, badRecord: -1, wantBatches: []int{shared.MaxIncrementalBatchRecords}},
 			{name: "bad tag before completion", records: 3, badRecord: 1, wantError: "authentication tag"},
 			{name: "bad tag after complete HTTP", records: 2, completeHead: true, badRecord: 1, wantError: "authentication tag"},
 			{name: "extra HTTP bytes", records: 2, completeHead: true, badRecord: -1, wantError: "HTTP response framing"},
@@ -202,14 +204,15 @@ func TestIncrementalTCPAuthenticatesBoundedBatches(t *testing.T) {
 					binary.BigEndian.PutUint64(value[len(value)-8:], seq)
 					return value
 				}
+				body := bytes.Repeat([]byte("x"), max(tc.recordBody, 1))
 				var wire []byte
 				for seq := range tc.records {
-					content := []byte("x")
+					content := body
 					if seq == 0 {
 						if tc.completeHead {
 							content = []byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 						} else {
-							content = fmt.Appendf(nil, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\nx", tc.records)
+							content = fmt.Appendf(nil, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", tc.records*len(body), body)
 						}
 					}
 					plaintext := append(content, minitls.RecordTypeApplicationData)
@@ -304,7 +307,7 @@ func TestIncrementalTCPAuthenticatesBoundedBatches(t *testing.T) {
 				if !slices.Equal(batches, tc.wantBatches) || freeze.BatchCount != uint64(len(tc.wantBatches)) || freeze.RecordCount != uint64(tc.records) {
 					t.Fatalf("batches=%v freeze=%v", batches, freeze)
 				}
-				if !c.responseReconstructed || conn.next != 1 || c.lastResponseData == nil || len(c.lastResponseData.Body) != tc.records {
+				if !c.responseReconstructed || conn.next != 1 || c.lastResponseData == nil || len(c.lastResponseData.Body) != tc.records*len(body) {
 					t.Fatal("coalesced response did not complete before EOF")
 				}
 			})

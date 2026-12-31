@@ -19,10 +19,9 @@ type TEEKConfig struct {
 	ForceTLSVersion  string `json:"force_tls_version"`  // "1.2", "1.3", or "" for auto
 	ForceCipherSuite string `json:"force_cipher_suite"` // hex ID (e.g. "0xc02f") or name, or "" for auto
 
-	// IncrementalResponses lets clients negotiate incremental response mode.
-	// It is off by default: that mode waits one network round trip per batch,
-	// so large responses outlast client read and session idle timeouts.
-	IncrementalResponses bool `json:"incremental_responses"`
+	// LegacyResponseHosts lists domains, including their subdomains, that always
+	// use legacy EOF response mode. See defaultLegacyResponseHosts.
+	LegacyResponseHosts []string `json:"legacy_response_hosts"`
 
 	// Router-mode settings (multi-pair architecture). Presence of RouterURL
 	// flips boot into router mode. The TEE mints SA identity tokens with
@@ -57,7 +56,7 @@ func LoadTEEKConfig() *TEEKConfig {
 		ForceTLSVersion:  shared.GetEnvOrDefault("FORCE_TLS_VERSION", ""),
 		ForceCipherSuite: shared.GetEnvOrDefault("FORCE_CIPHER_SUITE", ""),
 
-		IncrementalResponses: shared.GetEnvBoolOrDefault("INCREMENTAL_RESPONSES", false),
+		LegacyResponseHosts: loadLegacyResponseHosts(),
 
 		RouterURL:               shared.GetEnvOrDefault("ROUTER_URL", ""),
 		SelfAddr:                shared.GetEnvOrDefault("SELF_ADDR", ""),
